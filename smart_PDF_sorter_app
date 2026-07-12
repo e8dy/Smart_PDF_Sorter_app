@@ -1,0 +1,157 @@
+import os
+import shutil
+import PyPDF2
+import pandas as pd
+import streamlit as st
+import time
+import tkinter as tk
+from tkinter import filedialog
+import docx
+
+# ---------------------------------------------------------
+# UI Setup & Page Config
+# ---------------------------------------------------------
+st.set_page_config(page_title="Smart Document Sorter", page_icon="📁", layout="wide")
+st.title("📁 Smart Corporate Document Sorter & Analyzer")
+st.markdown("Automate your document sorting (PDFs, Word, Excel) completely offline and generate instant analytics on your data pipeline.")
+
+# ---------------------------------------------------------
+# Sidebar Configuration
+# ---------------------------------------------------------
+if "source_dir" not in st.session_state:
+    st.session_state.source_dir = r"C:\Users\User\Downloads"
+if "dest_dir" not in st.session_state:
+    st.session_state.dest_dir = r"C:\Users\User\Documents\Sorted_Files"
+
+def select_folder():
+    """Opens a native Windows folder picker dialog."""
+    root = tk.Tk()
+    root.withdraw()
+    root.wm_attributes('-topmost', 1)
+    folder_path = filedialog.askdirectory(master=root, title="Select Folder")
+    root.destroy()
+    return folder_path
+
+with st.sidebar:
+    st.header("⚙️ Configuration")
+    st.success("🟢 Running in Offline Mode (No API Key Required)")
+    
+    st.markdown("---")
+    st.subheader("📁 Folder Paths")
+    
+    # Source Directory Picker
+    source_dir = st.text_input("Source Directory", value=st.session_state.source_dir)
+    if st.button("📂 Select Source Folder"):
+        selected = select_folder()
+        if selected:
+            st.session_state.source_dir = selected
+            st.rerun()
+                
+    # Destination Directory Picker
+    dest_dir = st.text_input("Destination Directory", value=st.session_state.dest_dir)
+    if st.button("📂 Select Destination Folder"):
+        selected = select_folder()
+        if selected:
+            st.session_state.dest_dir = selected
+            st.rerun()
+    
+    st.markdown("---")
+    st.info("💡 **Note:** Ensure your source directory contains supported files (.pdf, .docx, .xlsx).")
+
+# ---------------------------------------------------------
+# Text Extraction Engines
+# ---------------------------------------------------------
+def extract_text_from_pdf(file_path):
+    try:
+        with open(file_path, 'rb') as file:
+            reader = PyPDF2.PdfReader(file)
+            return reader.pages[0].extract_text() if len(reader.pages) > 0 else ""
+    except: return ""
+
+def extract_text_from_docx(file_path):
+    try:
+        doc = docx.Document(file_path)
+        return "\n".join([para.text for para in doc.paragraphs[:10]])
+    except: return ""
+
+def extract_text_from_excel(file_path):
+    try:
+        df = pd.read_excel(file_path, nrows=10)
+        return df.to_string()
+    except: return ""
+
+def extract_text_from_file(file_path):
+    ext = file_path.lower().split('.')[-1]
+    if ext == 'pdf': return extract_text_from_pdf(file_path)
+    elif ext in ['docx', 'doc']: return extract_text_from_docx(file_path)
+    elif ext in ['xlsx', 'xls']: return extract_text_from_excel(file_path)
+    return ""
+
+def categorize_document_hierarchical(text):
+    """Categorizes documents offline using a keyword mapping engine."""
+    if not text.strip(): return "Unsorted/Uncategorized"
+        
+    text_lower = text.lower()
+    CATEGORIES_MAP = {
+        "Finance/Invoice": ["invoice", "amount due", "tax", "remittance", "bill to"],
+        "Finance/Financial_Report": ["q1", "q2", "annual report", "balance sheet", "p&l"],
+        "HR/Resume": ["education", "experience", "skills", "resume", "cv"],
+        "HR/Employment": ["salary", "severance", "non-compete", "offer letter"],
+        "Legal/Contract": ["agreement", "terms and conditions", "binding", "witnesseth"],
+        "Legal/NDA": ["non-disclosure", "confidential", "trade secret"],
+        "Operations/Policy": ["handbook", "code of conduct", "standard operating procedure"]
+    }
+    
+    for path, keywords in CATEGORIES_MAP.items():
+        if any(keyword in text_lower for keyword in keywords):
+            return path
+    return "Unsorted/Uncategorized"
+
+# ---------------------------------------------------------
+# Main App Logic
+# ---------------------------------------------------------
+if st.button("🚀 Start Sorting Process", type="primary"):
+    clean_source = source_dir.strip('"').strip("'").strip()
+    clean_dest = dest_dir.strip('"').strip("'").strip()
+
+    if not os.path.exists(clean_source):
+        st.error(f"Source directory does not exist: {clean_source}")
+    else:
+        supported_exts = ('.pdf', '.docx', '.doc', '.xlsx', '.xls')
+        target_files = [f for f in os.listdir(clean_source) if f.lower().endswith(supported_exts)]
+        
+        if not target_files:
+            st.warning("No supported documents found.")
+        else:
+            log_data = []
+            progress_bar = st.progress(0)
+            status = st.empty()
+            
+            for i, filename in enumerate(target_files):
+                file_path = os.path.join(clean_source, filename)
+                status.text(f"Processing: {filename}...")
+                
+                # Extract & Sort
+                text = extract_text_from_file(file_path)
+                ai_path = categorize_document_hierarchical(text)
+                dept, cat = ai_path.split("/")
+                
+                # Alphabetical Grouping
+                alpha = filename[0].upper() if filename[0].isalpha() else "#"
+                
+                # Create Directories & Move
+                target_dir = os.path.join(clean_dest, dept, cat, alpha)
+                os.makedirs(target_dir, exist_ok=True)
+                shutil.move(file_path, os.path.join(target_dir, filename))
+                
+                log_data.append({"File": filename, "Dept": dept, "Cat": cat, "Alpha": alpha})
+                progress_bar.progress((i + 1) / len(target_files))
+            
+            status.empty()
+            st.success("✅ Sorting Complete!")
+            
+            # Analytics Dashboard
+            df = pd.DataFrame(log_data)
+            st.subheader("📊 Analytics")
+            st.bar_chart(df['Dept'].value_counts())
+            st.dataframe(df)
